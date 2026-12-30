@@ -149,7 +149,10 @@ else try {
     const sealBytes = async buf => { const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, gcm, buf)), u = new Uint8Array(12 + c.length); u.set(iv); u.set(c, 12); return b64(u); };
     const openBytes = s => { const u = Uint8Array.from(atob(s), c => c.charCodeAt(0)); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.slice(0, 12) }, gcm, u.slice(12)); };
     const seal = v => sealBytes(new TextEncoder().encode(JSON.stringify(v))), open = async s => JSON.parse(new TextDecoder().decode(await openBytes(s)));
-    window.MINNA = { key: k, seal, open, sealBytes, openBytes, plans: d.plans, now: 'A', kinds: ['objects', 'space', 'rulers', 'notes'], start: () => ({ ...d.plans.A, roster: d.roster, scenes: d.scenes }) };
+    const zuKey = await crypto.subtle.importKey('raw', bytes, 'AES-CBC', false, ['decrypt']), zuUrl = {};
+    const zu = f => zuUrl[f] ||= fetch('zu/' + f).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }).then(b => crypto.subtle.decrypt({ name: 'AES-CBC', iv: b.slice(0, 16) }, zuKey, b.slice(16)))
+      .then(b => URL.createObjectURL(new Blob([b], { type: 'image/webp' }))).catch(e => { delete zuUrl[f]; throw e; });
+    window.MINNA = { zumen: d.zumen, zu, key: k, seal, open, sealBytes, openBytes, plans: d.plans, now: 'A', kinds: ['objects', 'space', 'rulers', 'notes'], start: () => ({ ...d.plans.A, roster: d.roster, scenes: d.scenes }) };
     await import(URL.createObjectURL(new Blob([app + '\n' + d.js], { type: 'text/javascript' })));
     const t = setInterval(() => { const b = document.querySelector('#sceneTabs .stab:not(.add)'); if (!document.getElementById('loading') && b) { clearInterval(t); b.click(); } }, 200);
   }
