@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ja" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>みんなの展示の3D</title>
+<script>window.PLANNER_LOCAL = true; try { localStorage.getItem('minna-3d-prefs') || localStorage.setItem('minna-3d-prefs', JSON.stringify({ labels: false, theme: 'light', name: 'ゲスト', color: '#4fc3f7' })); } catch {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem('minna-3d-prefs') || '{}').theme || 'light'; } catch {}</script>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "three-mesh-bvh": "https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.7.3/build/index.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="mark">展</span><span class="brand-name">みんなの展示の3D</span></div>
+  <div class="seg" id="viewSeg">
+    <button data-view="3d" class="on">3D</button>
+    <button data-view="plan">平面図</button>
+    <button data-view="ceil" title="天井の配線・ダクトを下から見る">天井</button>
+  </div>
+  <button class="icon-btn list-btn" id="listBtn" title="オブジェクト一覧"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01"/></svg></button>
+  <button class="chip" id="rosterBtn" title="出展者の名簿と展示範囲"><svg class="i" viewBox="0 0 16 16"><path d="M3 2.5h10v11H3zM5.5 5.5h5M5.5 8h5M5.5 10.5h3"/></svg>名簿</button>
+  <div class="spacer"></div>
+  <span class="chip-pair" title="スナップ（操作中は Ctrl で一時的に切り替え）"><button class="chip on" id="snapBtn"><svg class="i" viewBox="0 0 16 16"><path d="M4 2v6a4 4 0 0 0 8 0V2M4 5h3M9 5h3"/></svg>スナップ</button><div class="nf center hdr-num" id="snapInc"></div></span>
+  <button class="chip on" id="labelsBtn" title="名前と寸法を表示">寸法ラベル</button>
+  <button class="chip" id="facBtn" title="コンセント・ビスを打てる壁・天吊り・出入口の場所を表示"><svg class="i" viewBox="0 0 16 16"><path d="M8 2.5 14 5.5 8 8.5 2 5.5z"/><path d="m2 8.3 6 3 6-3M2 11l6 3 6-3"/></svg>会場の設備</button>
+  <button class="add-btn" id="addBtn"><svg class="i" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>追加</button>
+  <button class="icon-btn" id="undoBtn" title="元に戻す（Ctrl+Z）"><svg class="i" viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M3 7h7a3.5 3.5 0 0 1 0 7H8"/></svg></button>
+  <button class="icon-btn" id="redoBtn" title="やり直す（Ctrl+Shift+Z）"><svg class="i" viewBox="0 0 16 16"><path d="m10.5 4 3 3-3 3M13 7H6a3.5 3.5 0 0 0 0 7h2"/></svg></button>
+  <button class="chip" id="shareBtn" title="同じ配置をみんなで同時に編集する"><svg class="i" viewBox="0 0 16 16"><circle cx="5.5" cy="5.5" r="2.2"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M1.5 13.5c.4-2.4 2-3.8 4-3.8s3.6 1.4 4 3.8M10 10.2c.5-.3 1-.4 1.5-.4 1.6 0 2.7 1.1 3 3"/></svg>共有</button>
+  <button class="icon-btn help-btn" id="helpBtn" title="使い方ガイド">？</button>
+  <button class="icon-btn" id="moreBtn" title="その他"><svg class="i" viewBox="0 0 16 16"><circle cx="3.5" cy="8" r=".8"/><circle cx="8" cy="8" r=".8"/><circle cx="12.5" cy="8" r=".8"/></svg></button>
+  <div id="peers"></div>
+  <div id="conn" title="未接続"></div>
+
+  <div id="settings" class="popover hidden">
+    <div class="pop-row"><span>断面（3D）</span><span class="chip-pair"><button class="chip on" id="clipBtn">オン</button><div class="nf center hdr-num" id="clipH"></div></span></div>
+    <div class="pop-row"><span>展示範囲の名前</span><button class="chip" id="zoneNamesBtn">表示</button></div>
+    <div class="pop-row"><span>メモ</span><button class="chip" id="notesBtn">表示</button></div>
+    <div class="pop-row"><span>既存の空間を透かす</span><button class="chip" id="xrayBtn">透視</button></div>
+    <div class="pop-row"><span>移動・回転の基準</span><button class="chip" id="orientBtn">グローバル</button></div>
+    <div class="pop-row"><span>画面の色</span><button class="chip" id="themeBtn">ライト／ダーク</button></div>
+  </div>
+
+  <div id="facPop" class="popover fac-pop hidden">
+    <div class="fac-head">会場の設備</div>
+    <label class="fac-row"><input type="checkbox" data-fac="outlets"><span class="fac-name">コンセント</span></label>
+    <div class="fac-key"><i class="fac-dot">2</i><span>数字は口数（床から約25cm）</span></div>
+    <div class="fac-key"><i class="fac-dash" style="--c:#12a150"></i><span>通路は点線の範囲ごとに合計20Aまで。<br>ギャラリーは1か所20Aまで</span></div>
+    <label class="fac-row"><input type="checkbox" data-fac="walls"><span class="fac-name">壁の種類</span></label>
+    <div class="fac-key"><i class="fac-bar" style="--c:#ff4d00"></i><span><b>ビスを打てる</b>　木毛セメント・石膏ボード・可動壁</span></div>
+    <div class="fac-key"><i class="fac-bar" style="--c:#2f80ed"></i><span><b>テープだけ</b>　コンクリート・アルミ・扉など</span></div>
+    <div class="fac-key"><i class="fac-box"></i><span>可動壁はギャラリー6台・通路4台。<br>エリアをまたいでは動かせない</span></div>
+    <label class="fac-row"><input type="checkbox" data-fac="rails"><span class="fac-name">天吊り（照明レール）</span></label>
+    <div class="fac-key"><i class="fac-dash"></i><span>軽い物だけ。3kg以上は会場に相談</span></div>
+    <label class="fac-row"><input type="checkbox" data-fac="access"><span class="fac-name">出入口と通り道</span></label>
+    <div class="fac-key"><i class="fac-tag dest">非常口</i><span>受付からここまで、台車1台が通れる道を空ける</span></div>
+    <div class="fac-key"><i class="fac-tag door">扉2</i><span>扉2・3は開け閉めできる。<br>可動壁を2台までしまえる</span></div>
+    <div class="fac-key"><i class="fac-hatch"></i><span>受付の中は立ち入り禁止</span></div>
+    <p class="fac-note">会場の図面と設営ルールから。位置はおおよそで、ギャラリーのレールは下見で確認します。ホールの壁は資料に種類がないため、テープだけにしています。</p>
+  </div>
+</header>
+
+<div id="main">
+  <section id="viewArea">
+    <div id="viewport" tabindex="-1">
+      <div id="labels"></div>
+      <div id="sceneTabs" class="hidden"></div>
+      <div id="viewInfo" class="hidden"></div>
+      <span id="modalText" class="hidden"></span>
+      <div id="navGizmo">
+        <canvas id="gizmoCanvas" width="192" height="192"></canvas>
+        <div class="navrow">
+          <button class="navbtn" id="navPan" title="ドラッグで平行移動"><svg class="i" viewBox="0 0 16 16"><path d="M5 8V3.5a1 1 0 0 1 2 0V7m0-4.5a1 1 0 0 1 2 0V7m0-3.5a1 1 0 0 1 2 0V8m0-2.5a1 1 0 0 1 2 0V10a4.5 4.5 0 0 1-4.5 4.5h-1A4.5 4.5 0 0 1 3 11.5L2 9a1 1 0 0 1 1.8-.8L5 10"/></svg></button>
+          <button class="navbtn" id="navZoom" title="ドラッグでズーム（上下）"><svg class="i" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14M5 7h4M7 5v4"/></svg></button>
+          <button class="navbtn" id="navOrtho" title="全体を表示（Home）"><svg class="i" viewBox="0 0 16 16"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button>
+          <button class="navbtn" id="navEye" title="目線で見る（0）"><svg class="i" viewBox="0 0 16 16"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg></button>
+          <button class="navbtn" id="navWalk" title="歩いて見る（W A S D で歩く・ドラッグで見回す）"><svg class="i" viewBox="0 0 24 24" style="stroke-width:2.1"><path d="M11 4a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/><path d="M7 21l3 -4"/><path d="M16 21l-2 -4l-3 -3l1 -6"/><path d="M6 12l2 -3l4 -1l3 3l3 1"/></svg></button>
+        </div>
+      </div>
+      <div id="toolbar"></div>
+      <div id="hints"></div>
+      <div id="vcb"><span id="vcbL"></span><span id="vcbV"></span></div>
+      <div id="lastOp" class="hidden"><div class="ph"><span id="lastOpTitle"></span><span class="lo-tog">−</span></div><div class="pb" id="lastOpBody"></div></div>
+      <div id="cursor3d"></div>
+      <div id="selRect" class="hidden"></div>
+      <div id="snapMark" class="hidden"></div>
+      <div id="dropHint" class="hidden">ここにドロップして読み込み（3Dデータ・画像）</div>
+      <div id="toast" style="opacity:0"></div>
+      <div id="loading">展示空間を読み込み中…</div>
+
+      <aside class="card hidden" id="rightCol">
+        <div class="rtabs hidden" id="rightTabs"><button class="rtab on" data-tab="props"></button></div>
+        <div id="rightBody"></div>
+      </aside>
+    </div>
+  </section>
+
+  <aside class="drawer roster hidden" id="rosterCol">
+    <div class="side-head">
+      <span class="side-title">名簿と展示範囲</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" id="rosterClose" title="閉じる">✕</button>
+    </div>
+    <div id="rosterTools"></div>
+    <div id="rosterBody"></div>
+  </aside>
+  <aside class="drawer hidden" id="leftCol">
+    <div class="side-head">
+      <span class="side-title">オブジェクト一覧</span>
+      <input class="tf osearch" id="oSearch" placeholder="検索">
+      <button class="icon-btn" id="leftClose" title="閉じる">✕</button>
+    </div>
+    <div id="outliner"></div>
+  </aside>
+</div>
+
+<footer id="statusbar" class="hidden"><span id="stats"></span></footer>
+<div id="topMenus" class="hidden"></div>
+<div id="menuLayer"></div>
+<input type="file" id="fileIn" multiple hidden accept=".glb,.gltf,.obj,.fbx,.stl,.png,.jpg,.jpeg,.webp">
+<input type="file" id="jsonIn" hidden accept=".json,application/json">
+<script type="module">
+const say = t => { document.getElementById('loading').textContent = t; };
+const k = (location.hash.match(/[#&]k=([\w-]+)/) || [])[1];
+if (!k) say('鍵の付いたリンクから開いてください');
+else try {
+  const bytes = Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  const [bin, app] = await Promise.all([fetch('data.bin', { cache: 'no-cache' }).then(r => r.arrayBuffer()), fetch('app.js', { cache: 'no-cache' }).then(r => r.text())]);
+  let d;
+  try {
+    const key = await crypto.subtle.importKey('raw', bytes, 'AES-CBC', false, ['decrypt']);
+    d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: bin.slice(0, 16) }, key, bin.slice(16))));
+  } catch { d = null; }
+  if (d?.mark !== 'minna') say('リンクの鍵が違います。リンクを最後までコピーしたか確かめてください');
+  else {
+    window.MINNA = { plans: d.plans, now: 'A', kinds: ['objects', 'space', 'rulers', 'notes'], start: () => ({ ...d.plans.A, roster: d.roster, scenes: d.scenes }) };
+    await import(URL.createObjectURL(new Blob([app + '\n' + d.js], { type: 'text/javascript' })));
+    const t = setInterval(() => { const b = document.querySelector('#sceneTabs .stab:not(.add)'); if (!document.getElementById('loading') && b) { clearInterval(t); b.click(); } }, 200);
+  }
+} catch (e) { console.error(e); say('読み込めませんでした。ページを開き直してください'); }
+</script>
+</body>
+</html>
