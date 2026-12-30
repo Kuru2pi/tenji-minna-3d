@@ -87,38 +87,68 @@ const roomURL = (path, room = ROOM) => `${DB}/rooms/${room}/${path.split('/').ma
 const fbColl = o => Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [fbUnkey(k), v]));
 const fbPatch = (body, room = ROOM) => fetch(roomURL('doc', room), { method: 'PATCH', body: JSON.stringify(body) }).then(r => { if (!r.ok) throw new Error(r.status); });
 const presence = new Map();
+// 編集用のリンク（#k=鍵&r=部屋）：Firebase の1つの部屋で、A案・B案を同時に編集する。
+// 値は1つずつ AES-GCM で暗号にして置く（鍵はリンクにだけある）。案ごとの物は A_objects・B_objects のように分け、名簿と見る位置は2案共通。
 function connectCloud() {
-  const es = new EventSource(roomURL('doc'));
-  const apply = (path, data) => {
+  const M = window.MINNA, kinds = M.kinds;
+  const line = () => { let q = Promise.resolve(); return f => { q = q.then(f).catch(e => console.error(e)); }; };   // 届いた順に当てる
+  const docLine = line(), seeLine = line();
+  const where = k => { const m = /^([AB])_(\w+)$/.exec(k); return m ? kinds.includes(m[2]) && { p: m[1], c: m[2] } : k in store && !kinds.includes(k) && { c: k }; };
+  const open = async v => { try { return v == null ? null : await M.open(v); } catch (e) { console.warn('読めない値', e); return undefined; } };
+  const openAll = async o => { const r = {}; await Promise.all(Object.entries(o || {}).map(async ([k, v]) => { const x = await open(v); if (x != null) r[fbUnkey(k)] = x; })); return r; };
+  const put = (o, skip) => {
+    if (!o.p || o.p === M.now) return setLocal(o, skip);
+    if (o.v == null) delete M.plans[o.p][o.c][o.id]; else M.plans[o.p][o.c][o.id] = clone(o.v);
+  };
+  const apply = async (path, data) => {
     const seg = path.split('/').filter(Boolean).map(fbUnkey);
-    if (!seg.length) {                                                  // first message: the whole layout
-      for (const c of Object.keys(store)) store[c] = fbColl(data?.[c]);
-      for (const o of outbox.flatMap(b => b.live || [b])) setLocal(o, true);   // keep edits not written yet
+    if (!seg.length) {                                                  // 初め（とつなぎ直し）：全部
+      const plans = { A: {}, B: {} }, both = {};
+      for (const p of 'AB') for (const c of kinds) plans[p][c] = await openAll(data?.[p + '_' + c]);
+      for (const c of Object.keys(store)) if (!kinds.includes(c)) both[c] = await openAll(data?.[c]);
+      M.plans = plans;
+      for (const c of Object.keys(store)) store[c] = both[c] || plans[M.now][c];
+      for (const o of outbox.flatMap(b => b.live || [b])) put(o, true);
       setConn(true); syncAll(); renderPeers(); return;
     }
-    const [c, id] = seg; if (!(c in store)) return;
-    if (seg.length === 1) { store[c] = fbColl(data); syncAll(); return; }
-    if (seg.length === 2) setLocal({ c, id, v: data }, editing?.keys.includes(c + ':' + id));
-    else fetch(roomURL(`doc/${c}/${fbKey(id)}`)).then(r => r.json()).then(v => setLocal({ c, id, v }));   // partial change: take the whole piece
+    const at = where(seg[0]); if (!at) return;
+    if (seg.length === 1) {
+      const all = await openAll(data);
+      if (at.p) M.plans[at.p][at.c] = all;
+      if (!at.p || at.p === M.now) { store[at.c] = all; syncAll(); }
+      return;
+    }
+    const id = seg.slice(1).join('/'), v = await open(data);
+    if (v !== undefined) put({ ...at, id, v }, editing?.keys.includes(at.c + ':' + id));
   };
-  es.addEventListener('put', e => { const d = JSON.parse(e.data); apply(d.path, d.data); refreshPanels(); });
-  es.addEventListener('patch', e => { const d = JSON.parse(e.data); for (const [k, v] of Object.entries(d.data || {})) apply(d.path.replace(/\/$/, '') + '/' + k, v); refreshPanels(); });
+  const es = new EventSource(roomURL('doc'));
+  es.addEventListener('put', e => { const d = JSON.parse(e.data); docLine(async () => { await apply(d.path, d.data); refreshPanels(); }); });
+  es.addEventListener('patch', e => { const d = JSON.parse(e.data); docLine(async () => { for (const [k, v] of Object.entries(d.data || {})) await apply(d.path.replace(/\/$/, '') + '/' + k, v); refreshPanels(); }); });
   es.addEventListener('cancel', () => { setConn(false); toast('共有データを読めません（データベースのルールを確認してください）', 6000); });
   es.onerror = () => setConn(false);
-  // who is here: everyone writes a heartbeat; anyone silent for a minute has left
-  const ps = new EventSource(roomURL('presence'));
-  const pApply = (path, data) => {
-    const seg = path.split('/').filter(Boolean);
-    if (seg[1] === 'c') { const p = presence.get(seg[0]); if (p) p.c = data; return movePeerCursor(seg[0], data); }   // someone's pointer moved: no panels, no 3D redraw
-    if (!seg.length) { presence.clear(); for (const [k, v] of Object.entries(data || {})) presence.set(k, v); }
-    else if (data == null) presence.delete(seg[0]); else presence.set(seg[0], seg.length === 1 ? data : { ...presence.get(seg[0]), [seg[1]]: data });
+
+  // いる人：同じ案を見ている人のカーソルと選んでいる物だけを出す
+  const raw = new Map();
+  const drop = id => { const k = peerCur.get(id); if (!k) return; clearTimeout(k.timer); k.el.remove(); peerCur.delete(id); if (k.person) { k.person.children[0].material.dispose(); k.person.removeFromParent(); } };
+  const show = id => { const p = raw.get(id); if (p && p.p !== M.now) drop(id); if (!p) presence.delete(id); else presence.set(id, p.p === M.now ? p : { ...p, c: null, sel: [] }); };
+  const person = async p => ({ ...p, name: (await open(p?.name)) || 'ゲスト' });
+  const pApply = async (path, data) => {
+    const seg = path.split('/').filter(Boolean), id = seg[0];
+    if (seg[1] === 'c') { const p = raw.get(id); if (p) { p.c = data; show(id); if (p.p === M.now) movePeerCursor(id, data); } return; }
+    if (!seg.length) { raw.clear(); presence.clear(); for (const [k, v] of Object.entries(data || {})) { raw.set(k, await person(v)); show(k); } }
+    else { if (data == null) raw.delete(id); else if (seg.length === 1) raw.set(id, await person(data)); show(id); }
     refreshPeers();
   };
-  ps.addEventListener('put', e => { const d = JSON.parse(e.data); pApply(d.path, d.data); });
-  ps.addEventListener('patch', e => { const d = JSON.parse(e.data); for (const [k, v] of Object.entries(d.data || {})) pApply(d.path.replace(/\/$/, '') + '/' + k, v); });
+  const ps = new EventSource(roomURL('presence'));
+  ps.addEventListener('put', e => { const d = JSON.parse(e.data); seeLine(() => pApply(d.path, d.data)); });
+  ps.addEventListener('patch', e => { const d = JSON.parse(e.data); seeLine(async () => { for (const [k, v] of Object.entries(d.data || {})) await pApply(d.path.replace(/\/$/, '') + '/' + k, v); }); });
   setInterval(() => { sendPresence(true); refreshPeers(); }, 20000);
-  if (readJSON(sessionStorage, 'planner-show-link')) { sessionStorage.removeItem('planner-show-link'); setTimeout(shareLinkDialog, 600); }
-  addEventListener('pagehide', () => {   // leaving: a plain POST needs no CORS preflight, so it still gets out while the tab closes
+  addEventListener('minna-plan', () => {
+    for (const id of [...peerCur.keys()]) drop(id);
+    for (const id of raw.keys()) show(id);
+    curSent = ''; sendPresence(true); refreshPeers();
+  });
+  addEventListener('pagehide', () => {
     clearTimeout(curTimer); fetch(roomURL('presence/' + me.id) + '?x-http-method-override=DELETE', { method: 'POST', keepalive: true }).catch(() => {});
   });
   sendPresence(true);
@@ -142,9 +172,9 @@ async function startSharing() {
     location.hash = 'r=' + room;   // reloads into the room
   } catch (e) { toast('共有の部屋を作れませんでした：' + e.message, 6000); }
 }
-const roomLink = () => location.origin + location.pathname + '#r=' + ROOM;
+const roomLink = () => location.origin + location.pathname + '#k=' + window.MINNA.key + '&r=' + ROOM;
 async function shareLinkDialog() {
-  const ok = await dialogShell('このリンクを送ると、同じ配置をみんなで同時に編集できます', `<input class="tf" readonly value="${roomLink()}">`, 'リンクをコピー');
+  const ok = await dialogShell('編集用のリンクです。知っている人は、だれでも動かせます', `<input class="tf" readonly value="${roomLink()}">`, 'リンクをコピー');
   if (ok == null || ok === false) return;
   try { await navigator.clipboard.writeText(roomLink()); toast('リンクをコピーしました'); } catch { toast('リンクを選んでコピーしてください'); }
 }
@@ -177,6 +207,7 @@ function connect() {
 function setConn(on) { const el = $('conn'); el.classList.toggle('on', on); el.title = el.textContent = on ? '共有中' : '再接続中…'; }
 
 function send(ops, final = true) {
+  if (CLOUD) for (const o of ops) o.p = window.MINNA.kinds.includes(o.c) ? window.MINNA.now : '';
   if (LOCAL) { if (final) saveLocalDoc(); return; }
   if (!final) {                                                     // coalesce live updates (dragging)
     for (const o of ops) liveBox.set(o.c + ':' + o.id, o);
@@ -193,7 +224,7 @@ async function flush() {
   const ops = batch.flatMap(b => b.live || [b]);
   try {
     if (CLOUD) {
-      const body = {}; for (const o of ops) body[o.c + '/' + fbKey(o.id)] = o.v ?? null;
+      const body = {}; for (const o of ops) body[(o.p ? o.p + '_' : '') + o.c + '/' + fbKey(o.id)] = o.v == null ? null : await window.MINNA.seal(o.v);
       await fbPatch(body); setConn(true);
     } else {
       const r = await fetch('/api/ops', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ client: me.id, ops }) });
@@ -210,9 +241,9 @@ function sendPresence(now) {
   if (LOCAL) return;
   clearTimeout(presenceTimer);
   if (CLOUD) {
-    const put = () => {
+    const put = async () => {
       const c = strolling() ? roundPoint(myPoint()) : undefined;
-      return fetch(roomURL('presence/' + me.id), { method: 'PUT', body: JSON.stringify({ name: prefs.name || 'ゲスト', color: prefs.color || '#888', sel: [...selected], t: Date.now(), c }) })
+      return fetch(roomURL('presence/' + me.id), { method: 'PUT', body: JSON.stringify({ name: await window.MINNA.seal(prefs.name || 'ゲスト'), color: prefs.color || '#888', sel: [...selected], t: Date.now(), p: window.MINNA.now, c }) })
         .then(() => { if (c ? curSent !== JSON.stringify(c) : strolling()) { curSent = ''; curWalk = !!c; shareCursor(); } }).catch(() => {});   // moved on meanwhile: say where again
     };
     if (now) put(); else presenceTimer = setTimeout(put, 150);
@@ -1363,14 +1394,13 @@ const ASSET_MAX = 15 * 1024 * 1024;
 function toBase64(buf) { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
 async function cloudPutAsset(id, name, blob, room = ROOM) {
   if (blob.size > ASSET_MAX) throw new Error('共有できるのは15 MBまでのファイルです');
-  const r = await fetch(roomURL('assets/' + id, room), { method: 'PUT', body: JSON.stringify({ name, data: toBase64(await blob.arrayBuffer()) }) });
+  const r = await fetch(roomURL('assets/' + id, room), { method: 'PUT', body: JSON.stringify({ name: '-', data: await window.MINNA.sealBytes(await blob.arrayBuffer()) }) });
   if (!r.ok) throw new Error('アップロードに失敗しました（' + r.status + '）');
 }
 async function cloudAsset(id) {
   const b64 = await (await fetch(roomURL(`assets/${id}/data`))).json();
   if (!b64) throw new Error('共有データにファイルがありません');
-  const bin = atob(b64), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
-  return u.buffer;
+  return window.MINNA.openBytes(b64);
 }
 async function uploadAsset(file) {
   if (CLOUD) { const id = rid(); await cloudPutAsset(id, file.name, file); return { id, name: file.name }; }
@@ -3344,7 +3374,7 @@ function buildMenuBar(el, menus) {
   }
 }
 const moreMenu = () => [
-  ...(CLOUD ? [{ label: '共有リンクをコピー', action: shareLinkDialog }, { label: '共有の部屋を出て、自分だけの配置に戻る', action: () => { location.hash = ''; } }, '-']
+  ...(CLOUD ? [{ label: '共有リンクをコピー', action: shareLinkDialog }, { label: '見るだけのページへ移る', action: () => { location.hash = 'k=' + window.MINNA.key; } }, '-']
     : window.PLANNER_LOCAL && DB ? [{ label: 'みんなで編集する（共有リンクを作る）…', action: startSharing }, '-'] : []),
   { label: 'オブジェクト一覧（削除した壁・床も）', action: () => { $('leftCol').classList.remove('hidden'); renderOutliner(); } },
   { label: '表示とスナップの設定', action: () => $('settings').classList.toggle('hidden') },
@@ -4014,7 +4044,7 @@ function nameDialog() {
   const sw = bg.querySelector('.swatches');
   const paint = () => { sw.innerHTML = ''; for (const c of PEER_COLORS) { const s = document.createElement('div'); s.className = 'sw' + (c === color ? ' on' : ''); s.style.background = c; s.onclick = () => { color = c; paint(); }; sw.appendChild(s); } };
   paint();
-  const ok = () => { prefs.name = inp.value.trim() || 'ゲスト'; prefs.color = color; savePrefs(); bg.remove(); location.reload(); };
+  const ok = () => { localStorage.setItem('minna-named', '1'); prefs.name = inp.value.trim() || 'ゲスト'; prefs.color = color; savePrefs(); bg.remove(); location.reload(); };
   bg.querySelector('.btn').onclick = ok; inp.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') ok(); };
   document.body.appendChild(bg); inp.focus();
 }
@@ -4319,7 +4349,7 @@ renderer.setAnimationLoop(() => render());
 renderToolbar(); setHints(); applyClip(); applyLook(); updateCamera(); setVCB('距離', ''); scheduleUI();
 $('helpBtn').onclick = openManual;
 if (!prefs.guideShown) { prefs.guideShown = true; savePrefs(); setTimeout(() => toast('はじめての方は、右上の「？」から使い方ガイドを開けます', 6000), 2500); }
-if (LOCAL || prefs.name) connect(); else nameDialog();
+if (LOCAL || localStorage.getItem('minna-named')) connect(); else { if (prefs.name === 'ゲスト') prefs.name = ''; nameDialog(); }
 window.planner = { store, selected, nav, camera: () => camera, holderOf, setSelection, commit, startModal };   // for debugging
 
 {

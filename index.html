@@ -130,6 +130,7 @@
 <input type="file" id="fileIn" multiple hidden accept=".glb,.gltf,.obj,.fbx,.stl,.png,.jpg,.jpeg,.webp">
 <input type="file" id="jsonIn" hidden accept=".json,application/json">
 <script type="module">
+if (/[#&]r=/.test(location.hash)) window.PLANNER_DB = 'https://tenji-f7d8d-default-rtdb.asia-southeast1.firebasedatabase.app';   // 編集用のリンクの時だけ、共有のデータベースにつなぐ
 const say = t => { document.getElementById('loading').textContent = t; };
 const k = (location.hash.match(/[#&]k=([\w-]+)/) || [])[1];
 if (!k) say('鍵の付いたリンクから開いてください');
@@ -143,7 +144,12 @@ else try {
   } catch { d = null; }
   if (d?.mark !== 'minna') say('リンクの鍵が違います。リンクを最後までコピーしたか確かめてください');
   else {
-    window.MINNA = { plans: d.plans, now: 'A', kinds: ['objects', 'space', 'rulers', 'notes'], start: () => ({ ...d.plans.A, roster: d.roster, scenes: d.scenes }) };
+    const gcm = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+    const sealBytes = async buf => { const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, gcm, buf)), u = new Uint8Array(12 + c.length); u.set(iv); u.set(c, 12); return b64(u); };
+    const openBytes = s => { const u = Uint8Array.from(atob(s), c => c.charCodeAt(0)); return crypto.subtle.decrypt({ name: 'AES-GCM', iv: u.slice(0, 12) }, gcm, u.slice(12)); };
+    const seal = v => sealBytes(new TextEncoder().encode(JSON.stringify(v))), open = async s => JSON.parse(new TextDecoder().decode(await openBytes(s)));
+    window.MINNA = { key: k, seal, open, sealBytes, openBytes, plans: d.plans, now: 'A', kinds: ['objects', 'space', 'rulers', 'notes'], start: () => ({ ...d.plans.A, roster: d.roster, scenes: d.scenes }) };
     await import(URL.createObjectURL(new Blob([app + '\n' + d.js], { type: 'text/javascript' })));
     const t = setInterval(() => { const b = document.querySelector('#sceneTabs .stab:not(.add)'); if (!document.getElementById('loading') && b) { clearInterval(t); b.click(); } }, 200);
   }
