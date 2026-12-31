@@ -18,6 +18,16 @@
   }
 }
 </script>
+<style>
+#loading:has(#iriguchi) { position: fixed; z-index: 300; background: #fff; } #topbar:has(~ * #iriguchi) { visibility: hidden; }
+#iriguchi { width: min(300px, calc(100vw - 48px)); color: #222; }
+#iriguchi h1 { margin: 0 0 24px; font-size: 20px; line-height: 1.35; }
+#iriguchi label { display: block; margin: 0 0 6px; font-size: 13px; line-height: 1.4; }
+#iriguchi input { width: 100%; height: 46px; padding: 0 12px; border: 1px solid #999; border-radius: 10px; background: #fff; color: #222; font-size: 16px; }
+#iriguchi input:focus { outline: 2px solid #ff4d00; outline-offset: 0; border-color: transparent; }
+#iriguchi p { margin: 8px 0 0; font-size: 13px; line-height: 1.4; color: #c22; } #iriguchi p:empty { display: none; }
+#iriguchi button { width: 100%; height: 46px; margin-top: 14px; border: 0; border-radius: 10px; background: #222; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer; } #iriguchi button:disabled { opacity: .5; }
+</style>
 </head>
 <body>
 <header id="topbar">
@@ -137,13 +147,33 @@ if (!k) say('鍵の付いたリンクから開いてください');
 else try {
   const bytes = Uint8Array.from(atob(k.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
   const [bin, app] = await Promise.all([fetch('data.bin', { cache: 'no-cache' }).then(r => r.arrayBuffer()), fetch('app.js', { cache: 'no-cache' }).then(r => r.text())]);
-  let d;
-  try {
-    const key = await crypto.subtle.importKey('raw', bytes, 'AES-CBC', false, ['decrypt']);
-    d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: bin.slice(0, 16) }, key, bin.slice(16))));
-  } catch { d = null; }
-  if (d?.mark !== 'minna') say('リンクの鍵が違います。リンクを最後までコピーしたか確かめてください');
-  else {
+  const hiraku = async word => {
+    try {
+      const w = await crypto.subtle.importKey('raw', new TextEncoder().encode(word.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '')), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: bytes, iterations: 200000 }, w, { name: 'AES-CBC', length: 128 }, false, ['decrypt']);
+      const o = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-CBC', iv: bin.slice(0, 16) }, key, bin.slice(16))));
+      return o.mark === 'minna' ? o : null;
+    } catch { return null; }
+  };
+  // 入り口：前に開いた端末では聞かない
+  const kiku = () => new Promise(done => {
+    const box = document.getElementById('loading');
+    box.innerHTML = '<form id="iriguchi"><h1>みんなの展示の3D</h1><label for="aikotoba">パスワード</label><input id="aikotoba" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false"><p role="alert"></p><button>開く</button></form>';
+    const f = box.firstChild, inp = f.querySelector('input'), p = f.querySelector('p'), b = f.querySelector('button');
+    for (const e of ['keydown', 'keyup']) f.addEventListener(e, ev => ev.stopPropagation());
+    inp.focus();
+    f.onsubmit = async e => {
+      e.preventDefault(); if (!inp.value || b.disabled) return inp.focus();
+      b.disabled = true; p.textContent = '';
+      const o = await hiraku(inp.value); b.disabled = false;
+      if (!o) { p.textContent = 'パスワードが違います。リンクが途中で切れている時も開きません'; inp.select(); return; }
+      try { localStorage.setItem('minna-pass', inp.value); } catch {}
+      box.textContent = '展示空間を読み込み中…'; done(o);
+    };
+  });
+  let kept = ''; try { kept = localStorage.getItem('minna-pass') || ''; } catch {}
+  const d = (kept && await hiraku(kept)) || await kiku();
+  {
     const gcm = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
     const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
     const sealBytes = async buf => { const iv = crypto.getRandomValues(new Uint8Array(12)), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, gcm, buf)), u = new Uint8Array(12 + c.length); u.set(iv); u.set(c, 12); return b64(u); };
